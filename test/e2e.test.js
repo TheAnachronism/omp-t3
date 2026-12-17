@@ -290,6 +290,40 @@ test('E2E: local slash command renders output and settles the turn', async () =>
   assert.equal(settled.aborted, false);
 });
 
+test('E2E: async job instructions stay out of T3 live messages and history', (t) => {
+  const { stdin: clientIn, stdout: clientOut } = createMockStreams();
+  const { stdin: childIn, stdout: childOut } = createMockStreams();
+  const pipeline = createProxyPipeline({ clientIn, clientOut, childIn, childOut });
+  const output = collectLines(clientOut);
+  pipeline.start();
+  t.after(() => pipeline.stop());
+
+  const job = {
+    role: 'custom', customType: 'async-result', display: true,
+    content: '<system-notice>Background job has completed. Resume your work.</system-notice>'
+  };
+  const notice = { role: 'custom', customType: 'release-notes', display: true, content: 'Updated' };
+  const reply = { role: 'assistant', content: [{ type: 'text', text: 'Checks passed.' }] };
+  const notify = { type: 'extension_ui_request', method: 'notify', message: 'Saved' };
+  const send = (frame) => childOut.write(JSON.stringify(frame) + '\n');
+  send({ type: 'agent_start' });
+  for (const type of ['message_start', 'message_update', 'message_end']) send({ type, message: job });
+  send({ type: 'message_end', message: notice });
+  send(notify);
+  send({ type: 'agent_end', messages: [job, reply] });
+  for (const command of ['get_messages', 'get_messages_page']) {
+    send({ type: 'response', command, data: { messages: [notice, job, reply] } });
+  }
+  assert.deepEqual(output.getJson(), [
+    { type: 'agent_start' },
+    { type: 'message_end', message: notice },
+    notify,
+    { type: 'agent_end', messages: [reply] },
+    { type: 'response', command: 'get_messages', data: { messages: [notice, reply] } },
+    { type: 'response', command: 'get_messages_page', data: { messages: [notice, reply] } }
+  ]);
+});
+
 test('E2E: run mirrors the omp session - stays open while work is pending, settles once on drain', async () => {
   const { stdin: clientIn, stdout: clientOut } = createMockStreams();
   const { stdin: childIn, stdout: childOut } = createMockStreams();

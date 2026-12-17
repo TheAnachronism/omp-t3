@@ -13,6 +13,44 @@ const { setupSessionSymlink } = require('./symlink.js');
 const { ContractDoctor } = require('./doctor.js');
 const pkg = require('../package.json');
 
+function isAsyncResult(message) {
+  return message?.role === 'custom' && message.customType === 'async-result';
+}
+
+// OMP consumes these wake instructions itself. Hide only the downstream
+// copies, including those carried by cycle boundaries and history replies.
+function visibleMessageLine(line) {
+  if (!line.includes('"async-result"')) return line;
+  let frame;
+  try {
+    frame = JSON.parse(line);
+  } catch {
+    return line;
+  }
+
+  let container;
+  switch (frame.type) {
+    case 'message_start':
+    case 'message_update':
+    case 'message_end':
+      return isAsyncResult(frame.message) ? null : line;
+    case 'agent_end':
+      container = frame;
+      break;
+    case 'response':
+      if (frame.command !== 'get_messages' && frame.command !== 'get_messages_page') return line;
+      container = frame.data;
+      break;
+    default:
+      return line;
+  }
+
+  const messages = container?.messages;
+  if (!Array.isArray(messages) || !messages.some(isAsyncResult)) return line;
+  container.messages = messages.filter((message) => !isAsyncResult(message));
+  return JSON.stringify(frame);
+}
+
 
 /**
  * Creates the bidirectional stdio proxy pipeline.
@@ -168,7 +206,9 @@ function createProxyPipeline(options) {
     });
 
     // Downstream stream: OMP -> Translator -> Client (T3 Code)
-    rlChild.on('line', (line) => {
+    rlChild.on('line', (rawLine) => {
+      const line = visibleMessageLine(rawLine);
+      if (line === null) return;
       const trimmed = line.trim();
       // 0. On the child's ready frame, opt into subagent frame forwarding so
       //    the bridge can enrich T3's subagent cards with live status/text.
