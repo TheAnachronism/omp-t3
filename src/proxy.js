@@ -11,6 +11,7 @@ const { CommandBridge } = require('./commands.js');
 const { resolveOmpPath } = require('./cli.js');
 const { setupSessionSymlink } = require('./symlink.js');
 const { ContractDoctor } = require('./doctor.js');
+const { createToolTranslator } = require('./tool_results.js');
 const pkg = require('../package.json');
 
 
@@ -35,6 +36,7 @@ function createProxyPipeline(options) {
   let rlClient = null;
   let rlChild = null;
   let subagentSubscriptionSent = false;
+  const tools = createToolTranslator();
   doctor.onSynth = (line) => clientOut.write(line);
   doctor.onNotice = (line) => clientOut.write(line);
   // Hold-open notices: the tracker writes notify frames to the consumer
@@ -195,6 +197,7 @@ function createProxyPipeline(options) {
           clientOut.write(settleResult.emit);
           if (settleResult.emit.includes('"agent_settled"')) {
             doctor.noteSettled();
+            tools.clear();
             // The run finalized: the next hold interval starts fresh.
             holdOpen.clear();
           }
@@ -235,8 +238,9 @@ function createProxyPipeline(options) {
         return;
       }
 
-      // 4. Byte-preserving transparent passthrough (diffs, streaming tokens, dialogs, usage)
-      clientOut.write(line + '\n');
+      // 4. Translate detached evals and image previews; preserve other lines.
+      const translated = tools.translate(line);
+      if (translated !== null) clientOut.write(translated + '\n');
     });
   }
 
